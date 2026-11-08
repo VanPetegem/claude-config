@@ -1,0 +1,53 @@
+## Process by size
+
+Pick the lightest tier that fits and name it in one line before starting. If a task turns out
+bigger than its tier, stop and move up.
+
+| Tier   | Signals                                                                               | Process                                                                                                                                                   |
+| ------ | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Small  | Bug fix, copy or config change, under ~100 changed lines, no schema, no new screen    | No spec or plan. Test first where a test fits, implement inline, self-review the diff.                                                                    |
+| Medium | One feature slice across several files, no schema or security change                 | Brainstorm in chat, then a short spec in chat the user approves. Plan only above ~5 tasks. Inline or one implementer; one `/code-review` at the end.       |
+| Large  | Schema or migration, security, audit trail, new workflow, change across several areas | Brainstorm, spec file the user approves, decisions in the living doc, plan file, subagent implementers; one review per task, final branch review on opus. |
+
+## Brainstorm and spec (Medium and Large)
+
+Never skip this; it is where most of the value is.
+
+1. Read the relevant code first, then ask clarifying questions one at a time, multiple choice where possible.
+2. Propose 2 or 3 approaches with trade-offs and a recommendation.
+3. Write the spec: goal, non-goals, user-visible behaviour, data and interface changes, edge cases,
+   tests. Large: save it as a file in the repo. Medium: keep it in chat.
+4. Wait for explicit approval before writing code.
+
+Plans name files, interfaces and tests; they contain full code only for tasks a Haiku implementer
+gets.
+
+## Always, at every tier
+
+- **Verify before claiming done.** Run the repo's full verification gate (tests, types, lint, build)
+  and quote the result. No "should work" claims without output.
+- **Debug from evidence.** Reproduce and find the root cause before changing code; no guess fixes.
+- **Review in a fresh context.** Reviews of Medium and Large work run in a subagent or
+  `/code-review`, never as self-review in the implementing context.
+- **Security comes from CI, not from trust in the model.** The user does not read every line, so
+  each repo needs CI with lint, type checks, tests and security scans (dependency audit, secret
+  scan, static analysis). If a repo lacks any of these, say so and offer to add it. Never weaken or
+  skip a CI check to get green.
+- **Isolate feature work.** Medium and Large work on its own branch or worktree, never on the
+  default branch.
+
+## Subagent models and effort
+
+Every subagent dispatch sets `model` and `effort` explicitly. Never use `fable`: Opus 5.5 is stronger for every role. A repo's own table overrides this one.
+If a Haiku implementer stalls, move the task one row down instead of retrying.
+
+| Work                                                                   | Model    | Effort   |
+| ---------------------------------------------------------------------- | -------- | -------- |
+| Plan contains the full code, single-file fix, rename, read-only search | `haiku`  | `high`   |
+| Simple, but with tests to write or several files of the same shape     | `haiku`  | `xhigh`  |
+| Multi-file implementation, prose-only spec, debugging                  | `sonnet` | `high`   |
+| Combined spec and code review of a task diff                           | `sonnet` | `high`   |
+| Re-review of a small fix                                               | `sonnet` | `medium` |
+| New domain rules, state transitions, schema or migrations, security    | `opus`   | `high`   |
+| Combined review of a diff touching schema, migrations or security      | `sonnet` | `xhigh`  |
+| Final branch review, architecture, fix-loop escalation                 | `opus`   | `xhigh`  |
