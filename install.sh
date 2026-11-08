@@ -16,4 +16,13 @@ PY
 else
   cp "$SRC/settings.json" "$DEST/settings.json"
 fi
+# Svelte plugin (public marketplace sveltejs/ai-tools). Safe to rerun.
+if command -v claude >/dev/null; then
+  claude plugin marketplace add sveltejs/ai-tools >/dev/null 2>&1 || true
+  claude plugin install svelte@svelte --scope user >/dev/null 2>&1 || true
+fi
+# Language server the Svelte plugin uses for .svelte files.
+if command -v npm >/dev/null && ! command -v svelteserver >/dev/null; then
+  npm install -g svelte-language-server >/dev/null 2>&1 || true
+fi
 echo "claude-config installed into $DEST"
