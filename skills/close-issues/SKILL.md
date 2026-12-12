@@ -1,6 +1,6 @@
 ---
 name: close-issues
-description: "Close GitHub issues only with proof. Use every time an issue is about to close or has just closed: before `gh issue close`, before pushing a commit with `Closes #N`, when work looks done, when marking a duplicate, and when someone says drop it or won't fix. Closes through a script that refuses open sub-issues, unticked lines and a bug whose reproduction was never rerun or still fails, and records the proof, the duplicate's carried details, the out-of-date evidence or the owner's decision in the body."
+description: "Close GitHub issues only with proof. Use before gh issue close, before pushing Closes #N, when marking a duplicate, or on won't fix. Closes via a script that checks sub-issues and reproductions."
 short_description: "Close issues only with proof."
 allow_implicit_invocation: true
 metadata:

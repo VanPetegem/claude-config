@@ -1,6 +1,6 @@
 ---
 name: test-hygiene
-description: "Load before writing, keeping, deleting or judging a test, and whenever a test passes, a suite is called slow, or a test is reported as weak. Every test must fail when its rule breaks and be the only test that does. Proves both by breaking the rule on purpose: a test that still passes is fixed now, together with the code that hid the failure; a test another test already catches is deleted. Never reports a weak test without fixing it."
+description: "Load before writing, keeping, deleting or judging a test, or when a suite is slow or a test is weak. Proves each test fails when its rule breaks and is the only one that does."
 short_description: "Each test fails when its rule breaks, and is the only one that does."
 allow_implicit_invocation: true
 metadata:

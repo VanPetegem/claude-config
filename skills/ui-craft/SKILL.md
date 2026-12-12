@@ -1,6 +1,6 @@
 ---
 name: ui-craft
-description: "Use for UI design and implementation work to avoid generic AI-looking interfaces. Provides anti-slop rules, a required discovery phase before coding, and guidance for layout, typography, color, motion, accessibility, dashboards, tables, landing pages, theming, and polish. Trigger when editing UI code or reviewing and refining components, pages, screens, layouts, animations, responsive behavior, or design systems."
+description: "Rules for UI design and implementation that avoid generic AI-looking interfaces: discovery first, then layout, type, color, motion, a11y and polish. Use when editing or reviewing UI code."
 argument-hint: "[action: build|animate|review|polish|audit] [target]"
 ---
 
