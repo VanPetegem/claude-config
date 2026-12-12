@@ -1,6 +1,6 @@
 ---
 name: issue
-description: "Implement a GitHub issue end to end: own branch and worktree, tests, verification, PR. Use for /issue <number|url> [notes], or when the user says \"go ahead on issue N\", \"work on #N\", \"pick up issue N\". Never merges."
+description: "Implement a GitHub issue end to end: own branch and worktree, tests, verification, PR. Use for /issue <number|url>, or work on #N, pick up issue N. Never merges."
 argument-hint: "<issue number or URL> [extra notes]"
 ---
 

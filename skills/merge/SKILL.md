@@ -1,6 +1,6 @@
 ---
 name: merge
-description: "Review, gate, merge and clean up a pull request: code review, fix findings, wait for CI, squash merge, watch the deploy, prune merged worktrees and branches. Use for /merge <PR number|url>, or when the user says \"review and merge PR N\"."
+description: "Review, gate, squash merge and clean up a PR: code review, fix findings, wait for CI, watch deploy, prune worktrees. Use for /merge <PR>, or review and merge PR N."
 argument-hint: "<PR number or URL> [notes]"
 ---
 
@@ -36,8 +36,8 @@ Merge without asking unless one of these holds. Then stop, summarize the risk in
 
 ## 5. Merge
 
-- `gh pr merge <N> --squash --delete-branch`, unless the repo disables squash or its docs say otherwise.
-- Open PRs based on this branch (`gh pr list --base <headRefName>`): retarget each to the base with `gh pr edit <M> --base <base>`, then tell the user it needs a rebase.
+- First, open PRs based on this branch (`gh pr list --base <headRefName>`): retarget each to the base with `gh pr edit <M> --base <base>` before merging. Deleting the branch closes any PR still based on it, and a PR whose base is gone can't be reopened. Tell the user each one needs a rebase.
+- Then `gh pr merge <N> --squash --delete-branch`, unless the repo disables squash or its docs say otherwise.
 - Release tags, version bumps or changelogs only if the repo docs require them for this kind of change.
 
 ## 6. Deploy
