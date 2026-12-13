@@ -1,12 +1,19 @@
 """Tests of close_issue.py's reading of issue bodies and GitHub issue state.
 
-Run with: python3 -m unittest test_close_issue
+Run with: python3 -m unittest test_close_issue (or python3 -m pytest)
 """
 
+import argparse
+import contextlib
+import io
+import json
 import unittest
+from unittest import mock
 
+import close_issue
 from close_issue import (
     finished_milestone,
+    from_rest,
     open_pieces,
     ready_findings,
     reproduction,
@@ -120,9 +127,6 @@ class Duplicate(unittest.TestCase):
         self.assertEqual(kinds(found), ["open-sub-issue", "unticked"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 def milestoned(state="OPEN", open_issues=0):
     return {**issue(state="CLOSED", reason="COMPLETED"),
@@ -140,3 +144,150 @@ class Milestone(unittest.TestCase):
     def test_a_closed_milestone_or_no_milestone_needs_nothing(self):
         self.assertIsNone(finished_milestone(milestoned(state="CLOSED")))
         self.assertIsNone(finished_milestone({**issue(), "milestone": None}))
+
+
+def rest_issue(number=7, state="open", reason=None, body="", labels=(), milestone=None, pr=False):
+    raw = {"number": number, "title": f"Issue {number}", "html_url": f"https://github.com/o/r/issues/{number}",
+           "state": state, "state_reason": reason, "body": body,
+           "labels": [{"name": name} for name in labels], "milestone": milestone}
+    if pr:
+        raw["pull_request"] = {"url": ""}
+    return raw
+
+
+class FakeGitHub:
+    """Answers the REST calls close_issue.py makes, keeps the issues it changes, and fails
+    the test on GraphQL or 'gh issue', which Claude Code on the web refuses."""
+
+    def __init__(self, issues, sub_issues=None, comments=None, refuse_duplicate=False):
+        self.issues = {raw["number"]: raw for raw in issues}
+        self.sub_issues = sub_issues or {}
+        self.comments = comments or {}
+        self.refuse_duplicate = refuse_duplicate
+        self.writes = []
+
+    def __call__(self, *args, stdin=None):
+        assert args[0] == "api" and "graphql" not in args, f"not a REST call: gh {' '.join(args)}"
+        method, path = args[2], args[3]
+        payload = json.loads(stdin) if stdin else None
+        route, _, query = path.partition("?")
+        parts = route.split("/")
+        number = int(parts[4])
+        if method == "GET":
+            if len(parts) == 5:
+                if number not in self.issues:
+                    raise RuntimeError("gh api -X GET: Not Found (HTTP 404)")
+                return json.dumps(self.issues[number])
+            listed = {"sub_issues": self.sub_issues, "comments": self.comments}[parts[5]].get(number, [])
+            page = int(dict(kv.split("=") for kv in query.split("&"))["page"])
+            return json.dumps(listed[(page - 1) * close_issue.PAGE_SIZE:page * close_issue.PAGE_SIZE])
+        self.writes.append((method, route, payload))
+        if method == "PATCH" and route.startswith("repos/o/r/milestones/"):
+            return "{}"
+        if method == "PATCH":
+            if payload.get("state_reason") == "duplicate" and self.refuse_duplicate:
+                raise RuntimeError("gh api -X PATCH: Validation Failed (HTTP 422)")
+            raw = self.issues[number]
+            if "body" in payload:
+                raw["body"] = payload["body"]
+            if payload.get("state") == "closed":
+                raw["state"], raw["state_reason"] = "closed", payload["state_reason"]
+                if raw.get("milestone"):
+                    raw["milestone"]["open_issues"] -= 1
+            return json.dumps(raw)
+        if method == "POST" and parts[5] == "comments":
+            self.comments.setdefault(number, []).append({"body": payload["body"]})
+            return json.dumps({"body": payload["body"]})
+        raise AssertionError(f"unexpected call: gh {' '.join(args)}")
+
+
+def run(fake, handler, **fields):
+    args = argparse.Namespace(repo="o/r", **fields)
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(close_issue, "gh", fake), contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(err):
+        code = handler(args)
+    return code, out.getvalue(), err.getvalue()
+
+
+class ReadOverRest(unittest.TestCase):
+    def test_rest_issue_reads_in_the_shape_the_checks_use(self):
+        raw = rest_issue(state="closed", reason="not_planned", labels=["decision"],
+                         milestone={"number": 2, "title": "M", "state": "open", "open_issues": 0})
+        issue = from_rest(raw, [{"number": 8, "title": "Child", "html_url": "", "state": "open"}],
+                          [{"body": "thanks"}, {"body": "Duplicate of #3"}])
+        self.assertEqual((issue["state"], issue["stateReason"]), ("CLOSED", "NOT_PLANNED"))
+        self.assertEqual(issue["subIssues"]["nodes"][0]["state"], "OPEN")
+        self.assertEqual(issue["duplicateOf"], {"number": 3})
+        self.assertEqual(finished_milestone(issue), 2)
+        self.assertEqual(kinds(ready_findings({**issue, "body": "- [ ] x"})),
+                         ["open-sub-issue", "unticked", "no-decision"])
+
+    def test_sub_issues_are_read_past_the_first_page(self):
+        children = [{"number": n, "title": "c", "html_url": "", "state": "closed"} for n in range(150)]
+        children.append({"number": 999, "title": "last", "html_url": "", "state": "open"})
+        fake = FakeGitHub([rest_issue()], sub_issues={7: children})
+        with mock.patch.object(close_issue, "gh", fake):
+            issue = close_issue.read_issue("o/r", 7)
+        self.assertEqual(len(issue["subIssues"]["nodes"]), 151)
+        self.assertIn("#999", open_pieces(issue)[0][1])
+
+    def test_a_pull_request_is_not_an_issue(self):
+        with mock.patch.object(close_issue, "gh", FakeGitHub([rest_issue(pr=True)])):
+            with self.assertRaisesRegex(RuntimeError, "is not an issue"):
+                close_issue.read_issue("o/r", 7)
+
+
+class CloseOverRest(unittest.TestCase):
+    def test_completed_writes_proof_and_closes_with_state_reason_completed(self):
+        fake = FakeGitHub([rest_issue(milestone={"number": 2, "title": "M", "state": "open", "open_issues": 1})])
+        code, out, _ = run(fake, close_issue.completed, issue=7, proof=["commit abc", "pytest: 3 passed"])
+        self.assertEqual(code, 0)
+        self.assertIn("closed as completed", out)
+        self.assertEqual(fake.writes[0][2], {"body": "## Proof\n\n- commit abc\n- pytest: 3 passed\n"})
+        self.assertEqual(fake.writes[1][2], {"state": "closed", "state_reason": "completed"})
+        self.assertEqual(fake.writes[2], ("PATCH", "repos/o/r/milestones/2", None))
+
+    def test_open_sub_issue_refuses_the_close_without_writing(self):
+        fake = FakeGitHub([rest_issue()], sub_issues={7: [{"number": 8, "title": "c", "state": "open"}]})
+        code, _, err = run(fake, close_issue.completed, issue=7, proof=["commit abc"])
+        self.assertEqual(code, close_issue.EXIT_FINDINGS)
+        self.assertIn("open sub-issue #8", err)
+        self.assertEqual(fake.writes, [])
+
+    def test_not_planned_closes_with_state_reason_not_planned(self):
+        fake = FakeGitHub([rest_issue()])
+        code, out, _ = run(fake, close_issue.not_planned, issue=7, owner_said="drop it")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.writes[-1][2], {"state": "closed", "state_reason": "not_planned"})
+
+    def test_duplicate_closes_as_duplicate_and_comments_the_survivor(self):
+        fake = FakeGitHub([rest_issue(), rest_issue(number=3, body="details (was #7)")])
+        code, out, _ = run(fake, close_issue.duplicate, issue=7, of=3)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.writes[0][2], {"state": "closed", "state_reason": "duplicate"})
+        self.assertEqual(fake.writes[1], ("POST", "repos/o/r/issues/7/comments", {"body": "Duplicate of #3"}))
+
+    def test_duplicate_falls_back_to_not_planned_when_github_refuses_the_reason(self):
+        fake = FakeGitHub([rest_issue(), rest_issue(number=3, body="details (was #7)")], refuse_duplicate=True)
+        code, out, err = run(fake, close_issue.duplicate, issue=7, of=3)
+        self.assertEqual(code, 0, err)
+        self.assertIn("closing as not planned instead", err)
+        self.assertEqual(fake.issues[7]["state_reason"], "not_planned")
+        self.assertEqual(fake.comments[7], [{"body": "Duplicate of #3"}])
+
+    def test_duplicate_read_back_fails_without_the_duplicate_comment(self):
+        fake = FakeGitHub([rest_issue(), rest_issue(number=3, body="details (was #7)")])
+        original = fake.__call__
+
+        def drop_comments(*args, stdin=None):
+            if args[2] == "POST":
+                return "{}"
+            return original(*args, stdin=stdin)
+        code, _, err = run(drop_comments, close_issue.duplicate, issue=7, of=3)
+        self.assertEqual(code, close_issue.EXIT_FINDINGS)
+        self.assertIn("not marked a duplicate of #3", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

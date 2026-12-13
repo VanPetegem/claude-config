@@ -28,6 +28,9 @@ that reproduction is recorded and shows it fixed: passing tests are not a rerun.
 
 Every closing command reads the issue back and exits 1 unless it closed for
 the stated reason with its record in the body.
+
+It talks to GitHub through 'gh api' REST calls only, never GraphQL or 'gh issue',
+so it also runs in Claude Code on the web, which refuses GraphQL.
 """
 
 import argparse
@@ -61,16 +64,12 @@ INLINE_CODE = re.compile(r"`([^`\n]+)`")
 SHELL_LANGS = {"sh", "bash", "zsh", "fish", "shell", "console", "shell-session", "powershell", "ps1",
                "pwsh", "cmd", "bat"}
 RESULTS = {"fixed": "fixed", "still-fails": "still fails"}
-ISSUE_FIELDS = """
-  number title url state stateReason body
-  labels(first: 30) { nodes { name } }
-  parent { number title url state }
-  subIssues(first: 100) { nodes { number title url state } }
-  duplicateOf { number url }
-  milestone { number title state issues(states: OPEN) { totalCount } }
-"""
 REASONS = {"completed": "COMPLETED", "duplicate": "DUPLICATE", "out-of-date": "NOT_PLANNED",
            "not-planned": "NOT_PLANNED"}
+# GitHub's REST API has no field naming the surviving issue; a comment of this form is what marks
+# an issue a duplicate of another, so the script writes one and reads it back.
+DUPLICATE_COMMENT = re.compile(r"^\s*Duplicate of #(?P<number>\d+)\b", re.IGNORECASE)
+PAGE_SIZE = 100
 
 
 def unticked_lines(body):
@@ -233,22 +232,71 @@ def gh(*args, stdin=None):
     return result.stdout
 
 
-def graphql(query, **variables):
-    args = ["api", "graphql", "-f", f"query={query}"]
-    for name, value in variables.items():
-        args += ["-F" if isinstance(value, int) else "-f", f"{name}={value}"]
-    return json.loads(gh(*args))["data"]
+def rest(path, method="GET", payload=None):
+    """One call to GitHub's REST API. Only REST: Claude Code on the web refuses GraphQL,
+    and 'gh issue' runs on GraphQL."""
+    args = ["api", "-X", method, path]
+    if payload is not None:
+        args += ["--input", "-"]
+    out = gh(*args, stdin=None if payload is None else json.dumps(payload))
+    return json.loads(out) if out.strip() else None
+
+
+def rest_list(path):
+    """Every item of a REST list, page by page ('gh api --paginate' can stop after one page)."""
+    items, page = [], 1
+    sep = "&" if "?" in path else "?"
+    while True:
+        batch = rest(f"{path}{sep}per_page={PAGE_SIZE}&page={page}") or []
+        items += batch
+        if len(batch) < PAGE_SIZE:
+            return items
+        page += 1
+
+
+def upper(value):
+    return value.upper() if value else value
+
+
+def duplicate_of(comments):
+    """The issue the latest 'Duplicate of #M' comment names, or None."""
+    found = None
+    for comment in comments:
+        match = DUPLICATE_COMMENT.match(comment.get("body") or "")
+        if match:
+            found = {"number": int(match["number"])}
+    return found
+
+
+def from_rest(raw, sub_issues, comments):
+    """The REST issue, its sub-issues and comments in the shape the checks read."""
+    milestone = raw.get("milestone")
+    return {
+        "number": raw["number"], "title": raw["title"], "url": raw.get("html_url", ""),
+        "state": upper(raw["state"]), "stateReason": upper(raw.get("state_reason")),
+        "body": raw.get("body") or "",
+        "labels": {"nodes": [{"name": label if isinstance(label, str) else label["name"]}
+                             for label in raw.get("labels") or []]},
+        "subIssues": {"nodes": [{"number": c["number"], "title": c["title"], "url": c.get("html_url", ""),
+                                 "state": upper(c["state"])} for c in sub_issues]},
+        "duplicateOf": duplicate_of(comments),
+        "milestone": milestone and {
+            "number": milestone["number"], "title": milestone["title"], "state": upper(milestone["state"]),
+            "issues": {"totalCount": milestone["open_issues"]}},
+    }
 
 
 def read_issue(repo, number):
-    owner, name = repo.split("/")
-    query = f"""query($owner: String!, $name: String!, $number: Int!) {{
-      repository(owner: $owner, name: $name) {{ issue(number: $number) {{ {ISSUE_FIELDS} }} }}
-    }}"""
-    issue = graphql(query, owner=owner, name=name, number=number)["repository"]["issue"]
-    if issue is None:
+    base = f"repos/{repo}/issues/{number}"
+    raw = rest(base)
+    if raw is None or "pull_request" in raw:
         raise RuntimeError(f"{repo}#{number} is not an issue")
-    return issue
+    return from_rest(raw, rest_list(f"{base}/sub_issues"), rest_list(f"{base}/comments"))
+
+
+def close(args, reason):
+    """Close the issue with a REST state_reason: completed, not_planned or duplicate."""
+    rest(f"repos/{args.repo}/issues/{args.issue}", "PATCH", {"state": "closed", "state_reason": reason})
 
 
 def print_findings(found):
@@ -271,13 +319,13 @@ def ready(args):
 def write_body(args, issue, heading, content):
     updated = with_section(issue["body"], heading, content)
     if updated != (issue["body"] or ""):
-        gh("issue", "edit", str(args.issue), "--repo", args.repo, "--body-file", "-", stdin=updated)
+        rest(f"repos/{args.repo}/issues/{args.issue}", "PATCH", {"body": updated})
 
 
-def read_back(args, reason, heading):
+def read_back(args, reason, heading, accept=None):
     issue = read_issue(args.repo, args.issue)
     problems = []
-    if issue["state"] != "CLOSED" or issue["stateReason"] != REASONS[reason]:
+    if issue["state"] != "CLOSED" or issue["stateReason"] != (accept or REASONS[reason]):
         problems.append(f"it is {issue['state'].lower()} ({issue['stateReason']}), not closed as {reason}")
     if heading and not has_section(issue["body"], heading):
         problems.append(f"its body has no '{heading}' section")
@@ -334,7 +382,7 @@ def completed(args):
         return EXIT_FINDINGS
     write_body(args, issue, "## Proof", "\n".join(f"- {p}" for p in proof))
     if issue["state"] == "OPEN":
-        gh("issue", "close", str(args.issue), "--repo", args.repo, "--reason", "completed")
+        close(args, "completed")
     return read_back(args, "completed", "## Proof")
 
 
@@ -386,8 +434,20 @@ def duplicate(args):
               f" lacks into its body, word for word, under a line ending '(was #{args.issue})',"
               " then run this again.", file=sys.stderr)
         return EXIT_FINDINGS
-    gh("issue", "close", str(args.issue), "--repo", args.repo, "--duplicate-of", str(args.of))
-    return read_back(args, "duplicate", None)
+    reason = "DUPLICATE"
+    try:
+        close(args, "duplicate")
+    except RuntimeError as error:
+        if "422" not in str(error):
+            raise
+        # A GitHub without the 'duplicate' state reason refuses it; the comment still marks the duplicate.
+        print(f"GitHub refused state_reason 'duplicate' ({error}); closing as not planned instead.",
+              file=sys.stderr)
+        close(args, "not_planned")
+        reason = "NOT_PLANNED"
+    if not (issue["duplicateOf"] and issue["duplicateOf"]["number"] == args.of):
+        rest(f"repos/{args.repo}/issues/{args.issue}/comments", "POST", {"body": f"Duplicate of #{args.of}"})
+    return read_back(args, "duplicate", None, accept=reason)
 
 
 def out_of_date(args):
@@ -399,7 +459,7 @@ def out_of_date(args):
     if refuse_open_pieces(issue):
         return EXIT_FINDINGS
     write_body(args, issue, "## Out of date", evidence)
-    gh("issue", "close", str(args.issue), "--repo", args.repo, "--reason", "not planned")
+    close(args, "not_planned")
     return read_back(args, "out-of-date", "## Out of date")
 
 
@@ -412,7 +472,7 @@ def not_planned(args):
     if refuse_open_pieces(issue):
         return EXIT_FINDINGS
     write_body(args, issue, "## Not planned", f"The owner decided: {said}")
-    gh("issue", "close", str(args.issue), "--repo", args.repo, "--reason", "not planned")
+    close(args, "not_planned")
     return read_back(args, "not-planned", "## Not planned")
 
 

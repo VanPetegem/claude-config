@@ -1,6 +1,6 @@
 ---
 name: close-issues
-description: "Close GitHub issues only with proof. Use before gh issue close, before pushing Closes #N, when marking a duplicate, or on won't fix. Closes via a script that checks sub-issues and reproductions."
+description: "Close GitHub issues only with proof. Use before closing an issue (gh issue close or a REST state=closed), before pushing Closes #N, when marking a duplicate, or on won't fix. Closes via a script that checks sub-issues and reproductions."
 short_description: "Close issues only with proof."
 allow_implicit_invocation: true
 metadata:
@@ -14,7 +14,8 @@ A closed issue tells everyone the work is finished or deliberately dropped.
 A close without proof, or with open work under it, hides that work from every
 view, and GitHub does nothing to stop it. Every close in this skill goes
 through `scripts/close_issue.py`, which refuses those closes and reads the
-issue back afterwards. Never close with a bare `gh issue close`.
+issue back afterwards. Never close with a bare `gh issue close` or a
+`gh api -X PATCH .../issues/N -f state=closed`.
 
 <what-to-do>
 1. **Check it can close.** Run
@@ -42,7 +43,10 @@ issue back afterwards. Never close with a bare `gh issue close`.
      its checklist line.
    - **Duplicate.** Copy every detail the surviving issue lacks into its
      body, word for word, under a line ending `(was #N)`, then run
-     `close_issue.py duplicate --repo R --issue N --of M`.
+     `close_issue.py duplicate --repo R --issue N --of M`. It closes N with
+     the REST reason `duplicate` and comments `Duplicate of #M`, which is
+     what links the two. Where GitHub refuses that reason, it closes N as
+     not planned with the same comment.
    - **Out of date.** The code or release the issue describes has moved on
      ("Release 0.1.166" after 0.1.170 shipped). That is evidence, not a scope
      call, so it needs no owner:
@@ -59,4 +63,15 @@ no open issue, the script closes the milestone too.
 
 Done when the script printed "closed as <reason>" for the issue.
 </what-to-do>
+
+## Claude Code on the web
+
+Cloud sessions refuse GraphQL, so `gh issue` fails there; `gh api` (REST) works. The script
+uses REST only and runs as written. For the reading and editing around it, from the repo
+checkout so `{owner}/{repo}` resolves:
+
+- **Read:** `gh api repos/{owner}/{repo}/issues/<N> --jq '{title,state,state_reason,body}'`, comments: `gh api "repos/{owner}/{repo}/issues/<N>/comments?per_page=100" --jq '.[] | "\(.user.login): \(.body)"'`, sub-issues: `gh api "repos/{owner}/{repo}/issues/<N>/sub_issues?per_page=100" --jq '.[] | "#\(.number) \(.state) \(.title)"'`.
+- **Edit the survivor's body** (duplicates): write it to `body.md`, then `gh api -X PATCH repos/{owner}/{repo}/issues/<M> -F body=@body.md`.
+- **Close:** only through the script.
+
 
