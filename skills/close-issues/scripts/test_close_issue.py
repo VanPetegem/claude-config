@@ -159,7 +159,8 @@ class FakeGitHub:
     """Answers the REST calls close_issue.py makes, keeps the issues it changes, and fails
     the test on GraphQL or 'gh issue', which Claude Code on the web refuses."""
 
-    def __init__(self, issues, sub_issues=None, comments=None, refuse_duplicate=False):
+    def __init__(self, issues, sub_issues=None, comments=None, refuse_duplicate=False, open_prs=()):
+        self.open_prs = [{"number": 900, "pull_request": {}}] * len(open_prs) if open_prs else []
         self.issues = {raw["number"]: raw for raw in issues}
         self.sub_issues = sub_issues or {}
         self.comments = comments or {}
@@ -169,8 +170,13 @@ class FakeGitHub:
     def __call__(self, *args, stdin=None):
         assert args[0] == "api" and "graphql" not in args, f"not a REST call: gh {' '.join(args)}"
         method, path = args[2], args[3]
+        assert (stdin is not None) == ("--input" in args), "a JSON body goes on stdin with --input -"
         payload = json.loads(stdin) if stdin else None
         route, _, query = path.partition("?")
+        if route == "repos/o/r/issues" and method == "GET":
+            open_in = [raw for raw in self.issues.values()
+                       if raw["state"] == "open" and raw.get("milestone") and f"milestone={raw['milestone']['number']}" in query]
+            return json.dumps(open_in + self.open_prs if "page=1" in query else [])
         parts = route.split("/")
         number = int(parts[4])
         if method == "GET":
@@ -192,8 +198,6 @@ class FakeGitHub:
                 raw["body"] = payload["body"]
             if payload.get("state") == "closed":
                 raw["state"], raw["state_reason"] = "closed", payload["state_reason"]
-                if raw.get("milestone"):
-                    raw["milestone"]["open_issues"] -= 1
             return json.dumps(raw)
         if method == "POST" and parts[5] == "comments":
             self.comments.setdefault(number, []).append({"body": payload["body"]})
@@ -240,13 +244,46 @@ class ReadOverRest(unittest.TestCase):
 
 class CloseOverRest(unittest.TestCase):
     def test_completed_writes_proof_and_closes_with_state_reason_completed(self):
-        fake = FakeGitHub([rest_issue(milestone={"number": 2, "title": "M", "state": "open", "open_issues": 1})])
+        # open_issues stays stale at 1 after the close, and an open PR shares the milestone:
+        # the script counts open issues itself.
+        fake = FakeGitHub([rest_issue(milestone={"number": 2, "title": "M", "state": "open", "open_issues": 1})],
+                          open_prs=[900])
         code, out, _ = run(fake, close_issue.completed, issue=7, proof=["commit abc", "pytest: 3 passed"])
         self.assertEqual(code, 0)
         self.assertIn("closed as completed", out)
         self.assertEqual(fake.writes[0][2], {"body": "## Proof\n\n- commit abc\n- pytest: 3 passed\n"})
         self.assertEqual(fake.writes[1][2], {"state": "closed", "state_reason": "completed"})
         self.assertEqual(fake.writes[2], ("PATCH", "repos/o/r/milestones/2", None))
+
+    def test_a_milestone_with_another_open_issue_stays_open(self):
+        milestone = {"number": 2, "title": "M", "state": "open", "open_issues": 2}
+        fake = FakeGitHub([rest_issue(milestone=milestone), rest_issue(number=8, milestone=dict(milestone))])
+        code, _, _ = run(fake, close_issue.completed, issue=7, proof=["commit abc"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("milestones", " ".join(route for _, route, _ in fake.writes))
+
+    def test_an_issue_closed_for_another_reason_is_not_reclosed(self):
+        for handler, fields in ((close_issue.not_planned, {"owner_said": "drop it"}),
+                                (close_issue.out_of_date, {"evidence": "v2 shipped"}),
+                                (close_issue.duplicate, {"of": 3})):
+            fake = FakeGitHub([rest_issue(state="closed", reason="completed"),
+                               rest_issue(number=3, body="details (was #7)")])
+            code, _, err = run(fake, handler, issue=7, **fields)
+            self.assertEqual(code, close_issue.EXIT_FINDINGS, handler.__name__)
+            self.assertIn("already closed as COMPLETED", err)
+            self.assertEqual(fake.writes, [], handler.__name__)
+
+    def test_an_error_that_is_not_http_422_is_not_taken_for_a_refused_reason(self):
+        fake = FakeGitHub([rest_issue(), rest_issue(number=3, body="details (was #7)")])
+        original = fake.__call__
+
+        def rate_limited(*args, stdin=None):
+            if args[2] == "PATCH" and json.loads(stdin).get("state_reason") == "duplicate":
+                raise RuntimeError("gh api -X PATCH: API rate limit exceeded for user ID 1422335 (HTTP 403)")
+            return original(*args, stdin=stdin)
+        with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+            run(rate_limited, close_issue.duplicate, issue=7, of=3)
+        self.assertEqual(fake.issues[7]["state"], "open")
 
     def test_open_sub_issue_refuses_the_close_without_writing(self):
         fake = FakeGitHub([rest_issue()], sub_issues={7: [{"number": 8, "title": "c", "state": "open"}]})
@@ -267,12 +304,14 @@ class CloseOverRest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(fake.writes[0][2], {"state": "closed", "state_reason": "duplicate"})
         self.assertEqual(fake.writes[1], ("POST", "repos/o/r/issues/7/comments", {"body": "Duplicate of #3"}))
+        self.assertIn("closed as duplicate.", out)
 
     def test_duplicate_falls_back_to_not_planned_when_github_refuses_the_reason(self):
         fake = FakeGitHub([rest_issue(), rest_issue(number=3, body="details (was #7)")], refuse_duplicate=True)
         code, out, err = run(fake, close_issue.duplicate, issue=7, of=3)
         self.assertEqual(code, 0, err)
         self.assertIn("closing as not planned instead", err)
+        self.assertIn("closed as not planned, marked a duplicate by comment", out)
         self.assertEqual(fake.issues[7]["state_reason"], "not_planned")
         self.assertEqual(fake.comments[7], [{"body": "Duplicate of #3"}])
 

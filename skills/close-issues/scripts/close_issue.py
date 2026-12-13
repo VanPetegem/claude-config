@@ -294,9 +294,20 @@ def read_issue(repo, number):
     return from_rest(raw, rest_list(f"{base}/sub_issues"), rest_list(f"{base}/comments"))
 
 
-def close(args, reason):
-    """Close the issue with a REST state_reason: completed, not_planned or duplicate."""
-    rest(f"repos/{args.repo}/issues/{args.issue}", "PATCH", {"state": "closed", "state_reason": reason})
+def close(args, issue, reason):
+    """Close the issue with a REST state_reason: completed, not_planned or duplicate. A REST
+    PATCH re-closes a closed issue under the new reason, where 'gh issue close' left it alone,
+    so an issue already closed is never patched again."""
+    if issue["state"] == "OPEN":
+        rest(f"repos/{args.repo}/issues/{args.issue}", "PATCH", {"state": "closed", "state_reason": reason})
+
+
+def refuse_closed_otherwise(args, issue, reason):
+    """True, after saying why, when the issue is already closed for another reason."""
+    if issue["state"] == "CLOSED" and issue["stateReason"] != REASONS[reason]:
+        print(f"#{args.issue} is already closed as {issue['stateReason']}; reopen it first", file=sys.stderr)
+        return True
+    return False
 
 
 def print_findings(found):
@@ -322,7 +333,7 @@ def write_body(args, issue, heading, content):
         rest(f"repos/{args.repo}/issues/{args.issue}", "PATCH", {"body": updated})
 
 
-def read_back(args, reason, heading, accept=None):
+def read_back(args, reason, heading, accept=None, shown=None):
     issue = read_issue(args.repo, args.issue)
     problems = []
     if issue["state"] != "CLOSED" or issue["stateReason"] != (accept or REASONS[reason]):
@@ -334,7 +345,7 @@ def read_back(args, reason, heading, accept=None):
     if problems:
         print(f"read back #{args.issue}: " + "; ".join(problems), file=sys.stderr)
         return EXIT_FINDINGS
-    print(f"#{args.issue} closed as {reason}.")
+    print(f"#{args.issue} closed as {shown or reason}.")
     close_finished_milestone(args, issue)
     return 0
 
@@ -347,8 +358,19 @@ def finished_milestone(issue):
     return None
 
 
+def open_milestone_issues(repo, number):
+    """Open issues in the milestone, counted from the list: REST's open_issues also counts
+    pull requests and can lag the close that was just made."""
+    return sum(1 for item in rest_list(f"repos/{repo}/issues?milestone={number}&state=open")
+               if "pull_request" not in item)
+
+
 def close_finished_milestone(args, issue):
     """GitHub never closes a milestone itself, so the close that finishes one closes it."""
+    milestone = issue.get("milestone")
+    if milestone and milestone["state"] == "OPEN":
+        count = open_milestone_issues(args.repo, milestone["number"])
+        issue = {**issue, "milestone": {**milestone, "issues": {"totalCount": count}}}
     number = finished_milestone(issue)
     if number is not None:
         gh("api", "-X", "PATCH", f"repos/{args.repo}/milestones/{number}", "-f", "state=closed")
@@ -377,12 +399,10 @@ def completed(args):
         for _, message in found:
             print(f"  - {message}", file=sys.stderr)
         return EXIT_FINDINGS
-    if issue["state"] == "CLOSED" and issue["stateReason"] != "COMPLETED":
-        print(f"#{args.issue} is already closed as {issue['stateReason']}; reopen it first", file=sys.stderr)
+    if refuse_closed_otherwise(args, issue, "completed"):
         return EXIT_FINDINGS
     write_body(args, issue, "## Proof", "\n".join(f"- {p}" for p in proof))
-    if issue["state"] == "OPEN":
-        close(args, "completed")
+    close(args, issue, "completed")
     return read_back(args, "completed", "## Proof")
 
 
@@ -434,20 +454,23 @@ def duplicate(args):
               f" lacks into its body, word for word, under a line ending '(was #{args.issue})',"
               " then run this again.", file=sys.stderr)
         return EXIT_FINDINGS
+    if refuse_closed_otherwise(args, issue, "duplicate"):
+        return EXIT_FINDINGS
     reason = "DUPLICATE"
     try:
-        close(args, "duplicate")
+        close(args, issue, "duplicate")
     except RuntimeError as error:
-        if "422" not in str(error):
+        if "(HTTP 422)" not in str(error):
             raise
         # A GitHub without the 'duplicate' state reason refuses it; the comment still marks the duplicate.
         print(f"GitHub refused state_reason 'duplicate' ({error}); closing as not planned instead.",
               file=sys.stderr)
-        close(args, "not_planned")
+        close(args, issue, "not_planned")
         reason = "NOT_PLANNED"
     if not (issue["duplicateOf"] and issue["duplicateOf"]["number"] == args.of):
         rest(f"repos/{args.repo}/issues/{args.issue}/comments", "POST", {"body": f"Duplicate of #{args.of}"})
-    return read_back(args, "duplicate", None, accept=reason)
+    shown = "duplicate" if reason == "DUPLICATE" else "not planned, marked a duplicate by comment"
+    return read_back(args, "duplicate", None, accept=reason, shown=shown)
 
 
 def out_of_date(args):
@@ -456,10 +479,10 @@ def out_of_date(args):
     if not evidence:
         print("out of date needs the evidence: the commit, release or code that moved on", file=sys.stderr)
         return EXIT_FINDINGS
-    if refuse_open_pieces(issue):
+    if refuse_open_pieces(issue) or refuse_closed_otherwise(args, issue, "out-of-date"):
         return EXIT_FINDINGS
     write_body(args, issue, "## Out of date", evidence)
-    close(args, "not_planned")
+    close(args, issue, "not_planned")
     return read_back(args, "out-of-date", "## Out of date")
 
 
@@ -469,10 +492,10 @@ def not_planned(args):
     if not said:
         print("not planned is the owner's decision: quote what they said", file=sys.stderr)
         return EXIT_FINDINGS
-    if refuse_open_pieces(issue):
+    if refuse_open_pieces(issue) or refuse_closed_otherwise(args, issue, "not-planned"):
         return EXIT_FINDINGS
     write_body(args, issue, "## Not planned", f"The owner decided: {said}")
-    close(args, "not_planned")
+    close(args, issue, "not_planned")
     return read_back(args, "not-planned", "## Not planned")
 
 
