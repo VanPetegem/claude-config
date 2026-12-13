@@ -52,6 +52,22 @@ If a workflow runs on push to the base branch, find it with `gh run list --branc
 - If the main checkout is on the base branch and clean, `git pull --ff-only`. Otherwise skip that and say why.
 - If the isolation guard refuses cleanup, tell the user to run `! ~/.claude/skills/merge/cleanup.sh` from the main checkout.
 
+## Claude Code on the web
+
+Cloud sessions refuse GraphQL, so every `gh pr` command above fails there; `gh run`, `gh workflow` and `gh api` (REST) work. Run these from the repo checkout so `{owner}/{repo}` resolves:
+
+| Step | Cloud equivalent |
+| --- | --- |
+| Inspect | `gh api repos/{owner}/{repo}/pulls/<N> --jq '{state,draft,mergeable,base:.base.ref,head:.head.ref,sha:.head.sha,additions,deletions}'`, files: `gh api "repos/{owner}/{repo}/pulls/<N>/files?per_page=100" --jq '.[].filename'` |
+| Fix findings | No worktree: `git fetch origin <head> && git checkout <head>`, push there. `/merge <N>` is the user's permission to push to that PR's branch, and only that one |
+| Edit body | `gh api -X PATCH repos/{owner}/{repo}/pulls/<N> -F body=@body.md` |
+| CI | No `--watch`, no `sleep` loops. Read the state with `gh api "repos/{owner}/{repo}/commits/<sha>/check-runs?per_page=100" --jq '.check_runs[] \| [.name,.status,.conclusion] \| @tsv'`. Still pending: call `subscribe_pr_activity` and end the turn; the CI result arrives as an event. Logs: `gh run view <id> --log-failed` works |
+| Retarget | `gh api "repos/{owner}/{repo}/pulls?base=<head>&state=open" --jq '.[].number'`, then `gh api -X PATCH repos/{owner}/{repo}/pulls/<M> -f base=<base>` |
+| Merge | `gh api -X PUT repos/{owner}/{repo}/pulls/<N>/merge -f merge_method=squash -f sha=<sha>` (the `sha` makes it refuse if the branch moved) |
+| Delete branch | Skip if `gh api repos/{owner}/{repo} --jq .delete_branch_on_merge` is `true`. Otherwise `gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/<head>`; if a permission rule refuses it, tell the user the branch is left |
+| Deploy | `gh run list` and `gh run watch <id> --exit-status` work as written |
+| Clean up | No `ExitWorktree`. `cleanup.sh` uses REST and works as written |
+
 ## Report
 
 A few lines: merged PR, findings fixed, CI result, deploy result, what was cleaned up, and the staging checklist.

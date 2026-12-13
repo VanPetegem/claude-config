@@ -12,9 +12,16 @@ here=$(git rev-parse --show-toplevel)
 current=$(git branch --show-current)
 git fetch --prune --quiet
 
-# "branch sha" per merged PR
-merged=$(gh pr list --state merged --limit 300 --json headRefName,headRefOid \
-  --jq '.[] | "\(.headRefName) \(.headRefOid)"') || { echo "gh pr list failed" >&2; exit 1; }
+# "branch sha" per merged PR (the 300 most recently updated closed PRs).
+# REST, not `gh pr list`: Claude Code on the web refuses GraphQL, and REST works everywhere.
+merged=""
+for page in 1 2 3; do
+  chunk=$(gh api "repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=$page" \
+    --jq '.[] | "\(.merged_at // "-") \(.head.ref) \(.head.sha)"') \
+    || { echo "listing merged PRs failed" >&2; exit 1; }
+  [ -z "$chunk" ] && break  # past the last page
+  merged="$merged$(awk '$1 != "-" { print $2, $3 }' <<<"$chunk")"$'\n'
+done
 is_merged() { grep -qxF "$1 $(git rev-parse "refs/heads/$1" 2>/dev/null)" <<<"$merged"; }
 
 keep=""  # branches still checked out in a worktree that stays

@@ -38,6 +38,9 @@ gets.
   default branch.
 - **Parallel sessions.** Before changing anything, create your own worktree and branch. Check open
   PRs and `git worktree list` first; never commit or push to a branch another session may use.
+  In Claude Code on the web the container is already isolated and the session is assigned its own
+  branch: work on that branch, skip the worktree. Only `gh api` (REST) works there; `gh pr` and
+  `gh issue` are refused, and the `merge` and `issue` skills list the REST equivalents.
 - **Propose before fixing.** When diagnosing a production bug, propose the fix and wait for
   approval before implementing.
 - **Reproduce CI failures locally.** Run the exact failing test with CI's command and find the root

@@ -38,3 +38,12 @@ Input: `$ARGUMENTS` (an issue number or URL, optionally followed by notes from t
   - Verification: commands run and their results, screenshots for UI
   - **What to check on staging:** 1 to 5 concrete clicks or URLs a human can test in two minutes
 - Reply with the PR URL and one line per open question. Do not merge; `/merge` does that.
+
+## Claude Code on the web
+
+Cloud sessions refuse GraphQL, so `gh issue` and `gh pr` fail there; `gh api` (REST) works. Run from the repo checkout so `{owner}/{repo}` resolves.
+
+- **Read:** `gh api repos/{owner}/{repo}/issues/<N> --jq '{title,state,body}'` and `gh api "repos/{owner}/{repo}/issues/<N>/comments?per_page=100" --jq '.[] | "\(.user.login): \(.body)"'`.
+- **Isolate:** the container is already isolated and the session has an assigned branch it may push to; pushes to any other branch are refused. Work on that branch instead of `EnterWorktree`, one issue per session. The repo's env file setup still applies if the files are missing.
+- **Out of scope:** `gh api repos/{owner}/{repo}/issues -f title='...' -f body='...'`.
+- **Open the PR:** push, then `gh api repos/{owner}/{repo}/pulls -f title='...' -f head=<branch> -f base=main -F body=@body.md --jq .html_url`.
