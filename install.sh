@@ -20,10 +20,21 @@ if [ -f "$DEST/settings.json" ] && command -v python3 >/dev/null; then
   python3 -I - "$SRC/settings.json" "$DEST/settings.json" <<'PY'
 import json,sys
 src,dst=sys.argv[1:]
-d=json.load(open(dst)); d.update(json.load(open(src)))
+d=json.load(open(dst))
+# Merge one level deep so keys like enabledPlugins keep what the setup script added.
+for k,v in json.load(open(src)).items():
+  d[k]={**d[k],**v} if isinstance(v,dict) and isinstance(d.get(k),dict) else v
 json.dump(d,open(dst,'w'),indent=2)
 PY
 else
   cp "$SRC/settings.json" "$DEST/settings.json"
+fi
+# Cloud sessions only: Sentry MCP with a placeholder token. The proxy injects
+# each environment's own Sentry token (a network secret for sentry.io and
+# de.sentry.io), so every repo talks to its own Sentry account.
+if { [ -n "${CLAUDE_CODE_REMOTE:-}" ] || [ -d "$HOME/.ccr" ]; } && command -v claude >/dev/null; then
+  claude mcp remove --scope user sentry >/dev/null 2>&1 || true
+  claude mcp add --scope user sentry -e SENTRY_AUTH_TOKEN=sntryu_proxyinjected \
+    -e NODE_USE_ENV_PROXY=1 -e DO_NOT_TRACK=1 -- npx -y @sentry/mcp-server >/dev/null || true
 fi
 echo "claude-config installed into $DEST"
