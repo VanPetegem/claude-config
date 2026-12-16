@@ -29,4 +29,12 @@ PY
 else
   cp "$SRC/settings.json" "$DEST/settings.json"
 fi
+# Cloud sessions only: Sentry MCP with a placeholder token. The proxy injects
+# each environment's own Sentry token (a network secret for sentry.io and
+# de.sentry.io), so every repo talks to its own Sentry account.
+if { [ -n "${CLAUDE_CODE_REMOTE:-}" ] || [ -d "$HOME/.ccr" ]; } && command -v claude >/dev/null; then
+  claude mcp remove --scope user sentry >/dev/null 2>&1 || true
+  claude mcp add --scope user sentry -e SENTRY_AUTH_TOKEN=sntryu_proxyinjected \
+    -e NODE_USE_ENV_PROXY=1 -e DO_NOT_TRACK=1 -- npx -y @sentry/mcp-server >/dev/null || true
+fi
 echo "claude-config installed into $DEST"
