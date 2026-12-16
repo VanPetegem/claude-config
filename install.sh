@@ -20,7 +20,10 @@ if [ -f "$DEST/settings.json" ] && command -v python3 >/dev/null; then
   python3 -I - "$SRC/settings.json" "$DEST/settings.json" <<'PY'
 import json,sys
 src,dst=sys.argv[1:]
-d=json.load(open(dst)); d.update(json.load(open(src)))
+d=json.load(open(dst))
+# Merge one level deep so keys like enabledPlugins keep what the setup script added.
+for k,v in json.load(open(src)).items():
+  d[k]={**d[k],**v} if isinstance(v,dict) and isinstance(d.get(k),dict) else v
 json.dump(d,open(dst,'w'),indent=2)
 PY
 else

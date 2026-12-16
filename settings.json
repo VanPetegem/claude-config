@@ -1,4 +1,7 @@
 {
+  "enabledPlugins": {
+    "claude-for-nonprofits@synced": false
+  },
   "outputStyle": "Concise",
   "effortLevel": "medium",
   "modelSettings": {
