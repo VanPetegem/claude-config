@@ -36,5 +36,14 @@ if { [ -n "${CLAUDE_CODE_REMOTE:-}" ] || [ -d "$HOME/.ccr" ]; } && command -v cl
   claude mcp remove --scope user sentry >/dev/null 2>&1 || true
   claude mcp add --scope user sentry -e SENTRY_AUTH_TOKEN=sntryu_proxyinjected \
     -e NODE_USE_ENV_PROXY=1 -e DO_NOT_TRACK=1 -- npx -y @sentry/mcp-server >/dev/null || true
+  # Repos define OAuth Sentry servers in .mcp.json for local use. OAuth cannot
+  # complete in the cloud, so turn them off here, keeping any existing entries.
+  python3 -I - "$DEST/settings.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+cur=d.get("disabledMcpjsonServers") or []
+d["disabledMcpjsonServers"]=cur+[s for s in ("sentry","sentry-hackleague") if s not in cur]
+json.dump(d,open(p,'w'),indent=2)
+PY
 fi
 echo "claude-config installed into $DEST"
