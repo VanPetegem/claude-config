@@ -1,6 +1,6 @@
 ---
 name: charles-unslop
-description: "Turn AI-looking, generic or templated UI into a designed interface. Use when a screen looks AI-generated or vibe-coded, or when asked to unslop. For finishing designed screens use charles-polish."
+description: "Turn AI-looking, generic or templated UI into a designed interface. Use when a screen looks AI-generated or vibe-coded, or when asked to unslop a screen or page (prose goes to /unslop). For finishing designed screens use charles-polish."
 license: CC-BY-4.0
 ---
 

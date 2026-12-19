@@ -34,10 +34,9 @@ gets.
   each repo needs CI with lint, type checks, tests and security scans (dependency audit, secret
   scan, static analysis). If a repo lacks any of these, say so and offer to add it. Never weaken or
   skip a CI check to get green.
-- **Isolate feature work.** Medium and Large work on its own branch or worktree, never on the
-  default branch.
-- **Parallel sessions.** Before changing anything, create your own worktree and branch. Check open
-  PRs and `git worktree list` first; never commit or push to a branch another session may use.
+- **Isolate feature work.** Medium and Large work gets its own worktree and branch, created before
+  changing anything, never on the default branch. Check open PRs and `git worktree list` first.
+  At every tier, never commit or push to a branch another session may use.
 - **Propose before fixing.** When diagnosing a production bug, propose the fix and wait for
   approval before implementing.
 - **Reproduce CI failures locally.** Run the exact failing test with CI's command and find the root
@@ -55,7 +54,7 @@ gets.
 
 ## Subagent models and effort
 
-Every subagent dispatch sets `model` and `effort` explicitly. Never use `fable`: Opus 5.5 is stronger for every role. A repo's own table overrides this one.
+Every subagent dispatch sets `model` and `effort` explicitly. Never use `fable`: it costs twice as much per token as `opus`. A repo's own table overrides this one.
 If a Haiku implementer stalls, move the task one row down instead of retrying.
 
 | Work                                                                   | Model    | Effort   |
