@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: Cut AI tells from any writing. Must always apply.
+description: Cut AI tells from prose. Run with /unslop on the text to edit.
 disable-model-invocation: true
 ---
 
