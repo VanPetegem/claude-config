@@ -46,4 +46,24 @@ d["disabledMcpjsonServers"]=cur+[s for s in ("sentry","sentry-hackleague") if s 
 json.dump(d,open(p,'w'),indent=2)
 PY
 fi
+# Cloud sessions only: agent-browser CLI, driving the preinstalled Chromium.
+# Turn it off per environment by running AGENT_BROWSER=off install.sh.
+AGENT_BROWSER_VERSION=0.45.1
+CHROMIUM=/opt/pw-browsers/chromium
+if [ "${AGENT_BROWSER:-on}" = off ]; then
+  rm -rf "$DEST/skills/agent-browser"
+elif { [ -n "${CLAUDE_CODE_REMOTE:-}" ] || [ -d "$HOME/.ccr" ]; } && [ -e "$CHROMIUM" ] && command -v npm >/dev/null; then
+  if npm install -g --no-fund --no-audit "agent-browser@$AGENT_BROWSER_VERSION" >/dev/null 2>&1; then
+    python3 -I - "$DEST/settings.json" "$CHROMIUM" <<'PY'
+import json,sys
+p,chromium=sys.argv[1:]; d=json.load(open(p))
+d.setdefault("env",{})["AGENT_BROWSER_EXECUTABLE_PATH"]=chromium
+allow=d.setdefault("permissions",{}).setdefault("allow",[])
+if "Bash(agent-browser *)" not in allow: allow.append("Bash(agent-browser *)")
+json.dump(d,open(p,'w'),indent=2)
+PY
+  else
+    echo "agent-browser not installed" >&2
+  fi
+fi
 echo "claude-config installed into $DEST"
